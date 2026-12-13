@@ -43,7 +43,7 @@ textarea{width:100%;min-height:42vh;font:17px/1.65 Literata,Georgia,serif;color:
 .sheet[hidden]{display:none}
 .sheet h2{font-size:20px;margin:0 0 12px}
 .sheet h3{font-size:15px;margin:18px 0 6px}
-.seg{display:grid;grid-template-columns:1fr 1fr;border:1.5px solid var(--ink);border-radius:12px;overflow:hidden}
+.seg{display:grid;grid-template-columns:1fr 1fr 1fr;border:1.5px solid var(--ink);border-radius:12px;overflow:hidden}
 .seg button{font:600 15px "Instrument Sans",sans-serif;min-height:44px;border:0;background:transparent;color:var(--ink);cursor:pointer}
 .seg button.on{background:var(--ink);color:var(--bg)}
 .field{display:flex;gap:8px;margin-top:6px}
@@ -92,8 +92,8 @@ input[type=range]:disabled{opacity:.4}
   <section class="sheet" id="sheet" hidden>
     <h2>Impostazioni</h2>
     <h3>Chi legge</h3>
-    <div class="seg"><button id="eDev">Voci del telefono</button><button id="eEl">ElevenLabs</button></div>
-    <p class="small">Le voci del telefono sono gratis e funzionano anche offline. ElevenLabs ha voci molto più naturali, ma richiede internet e consuma i tuoi crediti.</p>
+    <div class="seg"><button id="eDev">Telefono</button><button id="eEl">ElevenLabs</button><button id="eOa">OpenAI</button></div>
+    <p class="small">Le voci del telefono sono gratis e funzionano anche offline. ElevenLabs e OpenAI hanno voci molto più naturali, ma richiedono internet e si pagano a consumo.</p>
 
     <div id="elBox">
       <h3>Chiave API di ElevenLabs</h3>
@@ -111,6 +111,17 @@ input[type=range]:disabled{opacity:.4}
         <button class="btn" id="clearAudio">Cancella audio salvato</button>
       </div>
       <p class="small">L'audio già generato resta salvato sul telefono: riascoltare lo stesso testo con la stessa voce non consuma altri crediti.</p>
+    </div>
+
+    <div id="oaBox" hidden>
+      <h3>Chiave API di OpenAI</h3>
+      <div class="field"><input id="oaKey" type="password" autocomplete="off" placeholder="Incolla qui la tua chiave"><button class="btn fill" id="saveOaKey">Salva</button></div>
+      <p class="small" id="oaKeyState">La chiave resta solo su questo telefono. La crei su platform.openai.com → API keys; sull'account serve del credito prepagato.</p>
+      <h3>Stile di lettura</h3>
+      <textarea id="oaStyle" rows="4" style="min-height:96px;font:15px/1.5 'Instrument Sans',sans-serif"></textarea>
+      <p class="small">Descrivi come vuoi che legga: tono, ritmo, emozione. Vale per i pezzi non ancora generati.</p>
+      <p class="small"><b>Da sapere:</b> OpenAI ha annunciato che spegnerà questo modello (gpt-4o-mini-tts) il 6 gennaio 2027. Da quel giorno questa opzione smetterà di funzionare.</p>
+      <div class="tabs" style="margin-top:12px"><button class="btn" id="clearAudio2">Cancella audio salvato</button></div>
     </div>
     <div class="tabs" style="margin-top:14px"><button class="btn fill" id="closeSheet">Fatto</button></div>
   </section>
@@ -170,7 +181,17 @@ const EL_DEFAULT=[
 const DEEP_EL='YWXroL1TL4NDznxN5Cy4';
 
 let text=store.get('lg_text')||SAMPLE, parts=[], chunks=[], idx=+(store.get('lg_idx')||0);
-let engine=store.get('lg_engine')||'device', apiKey=store.get('lg_key')||'';
+let engine=store.get('lg_engine')||'device', apiKey=store.get('lg_key')||'', oaKey=store.get('lg_oakey')||'';
+const cloud=()=>engine==='el'||engine==='oa';
+// Voci di OpenAI: marin e cedar sono quelle che OpenAI indica come migliori
+const OA_VOICES=[
+  {id:'cedar',name:'Cedar',d:'consigliata, la più naturale'},
+  {id:'marin',name:'Marin',d:'consigliata, la più naturale'},
+  {id:'onyx',name:'Onyx',d:'maschile, profonda'},
+  {id:'ash',name:'Ash'},{id:'ballad',name:'Ballad'},{id:'coral',name:'Coral'},{id:'echo',name:'Echo'},
+  {id:'fable',name:'Fable'},{id:'nova',name:'Nova'},{id:'sage',name:'Sage'},{id:'shimmer',name:'Shimmer'},
+  {id:'verse',name:'Verse'},{id:'alloy',name:'Alloy'}];
+const OA_STYLE="Leggi in italiano, con pronuncia italiana naturale e senza accento straniero. Voce da narratore di audiolibri: calda, pacata, con pause naturali alla punteggiatura. Nei dialoghi dai un leggero colore ai personaggi, senza esagerare.";
 let playing=false, paused=false, voices=[], token=0;
 let elVoices=EL_DEFAULT;try{const v=JSON.parse(store.get('lg_elvoices')||'null');if(v&&v.length)elVoices=v}catch(e){}
 if(!elVoices.some(v=>v.id===DEEP_EL))elVoices=[EL_DEFAULT[0],...elVoices];
@@ -189,11 +210,11 @@ function split(t){
   return out;
 }
 function group(){
-  const limit=engine==='el'?900:300;
+  const limit=cloud()?900:300;
   chunks=[];let c=null;
   parts.forEach((p,i)=>{
     delete p.chunk;
-    if(p.blank||!p.t.trim()){if(c&&engine!=='el'){chunks.push(c);c=null}else if(c){c.text+=' '}return}
+    if(p.blank||!p.t.trim()){if(c&&!cloud()){chunks.push(c);c=null}else if(c){c.text+=' '}return}
     if(c&&c.text.length+p.t.length>limit){chunks.push(c);c=null}
     if(!c)c={ids:[],offs:[],text:''};
     c.ids.push(i);c.offs.push(c.text.length);c.text+=p.t.replace(/\s+/g,' ');
@@ -302,11 +323,37 @@ async function elFetch(k){
   try{(await caches.open('lg-audio')).put(cacheKey,new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}}))}catch(e){}
   return data;
 }
+/* ---------- Motore 3: OpenAI ---------- */
+async function oaFetch(k){
+  const c=chunks[k],voice=$('voice').value||'cedar',style=$('oaStyle').value.trim()||OA_STYLE;
+  const cacheKey=new URL('./_audio/oa'+hash(voice+'|'+style+'|'+c.text),location.href).href;
+  try{const hit=await (await caches.open('lg-audio')).match(cacheKey);if(hit)return {blob:await hit.blob()}}catch(e){}
+  if(!oaKey)throw new Error('nokey');
+  let r;
+  try{r=await fetch('https://api.openai.com/v1/audio/speech',{method:'POST',headers:{'Authorization':'Bearer '+oaKey,'Content-Type':'application/json'},
+    body:JSON.stringify({model:'gpt-4o-mini-tts',voice,input:c.text,instructions:style,response_format:'mp3'})})}
+  catch(e){throw new Error('net')}
+  if(!r.ok){let d='',code='';try{const j=await r.json();d=(j.error&&j.error.message)||'';code=(j.error&&(j.error.code||j.error.type))||''}catch(e){}
+    const err=new Error('http');err.status=r.status;err.detail=d;err.code=code;throw err}
+  const blob=await r.blob();
+  try{(await caches.open('lg-audio')).put(cacheKey,new Response(blob,{headers:{'Content-Type':'audio/mpeg'}}))}catch(e){}
+  return {blob};
+}
 function getChunk(k){
-  if(!elCache.has(k)){const p=elFetch(k);p.catch(()=>elCache.delete(k));elCache.set(k,p)}
+  if(!elCache.has(k)){const p=(engine==='oa'?oaFetch:elFetch)(k);p.catch(()=>elCache.delete(k));elCache.set(k,p)}
   return elCache.get(k);
 }
 function explain(e){
+  if(engine==='oa'){
+    const d=(e.detail||'').toLowerCase(),c=(e.code||'').toLowerCase();
+    if(e.message==='nokey')return 'Inserisci la tua chiave API di OpenAI nelle impostazioni (rotella in alto).';
+    if(e.message==='net')return 'Non riesco a raggiungere OpenAI: controlla la connessione internet.';
+    if(e.status===401)return 'Chiave API di OpenAI non valida. Controllala nelle impostazioni.';
+    if(c.includes('insufficient_quota')||d.includes('quota')||d.includes('billing'))return 'Credito OpenAI esaurito: ricaricalo su platform.openai.com → Billing.';
+    if(e.status===429)return 'OpenAI è occupato o hai raggiunto il limite di richieste. Riprova tra poco.';
+    if(e.status===404||c.includes('model')||d.includes('deprecat')||d.includes('model'))return 'OpenAI non rende più disponibile questo modello di lettura. Passa a ElevenLabs o alle voci del telefono.';
+    return 'Errore OpenAI '+(e.status||'')+(e.detail?': '+e.detail:'');
+  }
   if(e.message==='nokey')return 'Inserisci la tua chiave API di ElevenLabs nelle impostazioni (rotella in alto).';
   if(e.message==='net')return 'Non riesco a raggiungere ElevenLabs: controlla la connessione internet.';
   const d=(e.detail||'').toLowerCase();
@@ -329,10 +376,11 @@ async function elPlayFrom(i,auto){
   try{d=await getChunk(k)}catch(e){if(my!==token)return;playing=false;setIcon();msg(explain(e));return}
   if(my!==token||paused||!playing)return;
   if(elUrl)URL.revokeObjectURL(elUrl);
-  elUrl=URL.createObjectURL(b64blob(d.audio_base64));elK=k;elData=d;
+  elUrl=URL.createObjectURL(d.blob||b64blob(d.audio_base64));elK=k;elData=d;
   audio.src=elUrl;audio.playbackRate=+$('rate').value;
-  const c=chunks[k],j=c.ids.indexOf(i),t=j>0?charTime(d,c.offs[j]):0;
-  if(t>0)audio.addEventListener('loadedmetadata',()=>{audio.currentTime=t},{once:true});
+  const c=chunks[k],j=c.ids.indexOf(i);
+  // ElevenLabs dice quando inizia ogni lettera; con OpenAI la posizione è stimata in proporzione
+  if(j>0)audio.addEventListener('loadedmetadata',()=>{const t=d.alignment?charTime(d,c.offs[j]):(isFinite(audio.duration)?c.offs[j]/c.text.length*audio.duration:0);if(t>0)audio.currentTime=t},{once:true});
   try{await audio.play()}catch(e){if(my!==token)return;playing=false;setIcon();msg('Tocca il tasto play per avviare l\'audio.');return}
   if(my!==token)return;
   setIcon();
@@ -340,13 +388,14 @@ async function elPlayFrom(i,auto){
 }
 let elData=null;
 audio.ontimeupdate=()=>{
-  if(engine!=='el'||elK<0||!elData||!playing)return;
-  const c=chunks[elK];if(!c)return;const pos=charAt(elData,audio.currentTime);
+  if(!cloud()||elK<0||!elData||!playing)return;
+  const c=chunks[elK];if(!c)return;
+  let pos;if(elData.alignment)pos=charAt(elData,audio.currentTime);else{if(!isFinite(audio.duration)||!audio.duration)return;pos=Math.floor(audio.currentTime/audio.duration*c.text.length)}
   let j=0;while(j+1<c.offs.length&&c.offs[j+1]<=pos)j++;
   if(c.ids[j]!==idx){idx=c.ids[j];mark(true)}
 };
 audio.onended=()=>{
-  if(engine!=='el'||!playing||paused)return;
+  if(!cloud()||!playing||paused)return;
   if(elK+1<chunks.length)elPlayFrom(chunks[elK+1].ids[0],true);else finish();
 };
 function cost(){
@@ -356,7 +405,11 @@ function cost(){
 
 /* ---------- Voci e impostazioni ---------- */
 function fillVoices(){
-  if(engine==='el'){
+  if(engine==='oa'){
+    const saved=store.get('lg_oavoice')||'cedar';
+    $('voice').innerHTML=OA_VOICES.map(v=>`<option value="${v.id}">${v.name}${v.d?' · '+v.d:''}</option>`).join('');
+    $('voice').value=OA_VOICES.some(v=>v.id===saved)?saved:'cedar';
+  }else if(engine==='el'){
     const saved=store.get('lg_elvoice')||DEEP_EL;
     $('voice').innerHTML=elVoices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}${v.d?' · '+esc(v.d):''}</option>`).join('');
     $('voice').value=elVoices.some(v=>v.id===saved)?saved:elVoices[0].id;
@@ -371,32 +424,33 @@ function fillVoices(){
 }
 function labels(){
   $('rv').textContent=(+$('rate').value).toFixed(2).replace(/\.?0+$/,'')+'×';
-  const p=+$('pitch').value;$('pv').textContent=engine==='el'?'—':p<0.6?'molto grave':p<0.9?'grave':p<=1.1?'normale':'acuto';
-  $('pitch').disabled=engine==='el';
-  const deep=engine==='el'?$('voice').value===DEEP_EL:p<=0.75;
+  const p=+$('pitch').value;$('pv').textContent=cloud()?'—':p<0.6?'molto grave':p<0.9?'grave':p<=1.1?'normale':'acuto';
+  $('pitch').disabled=cloud();
+  const deep=engine==='oa'?$('voice').value==='onyx':engine==='el'?$('voice').value===DEEP_EL:p<=0.75;
   $('pDeep').classList.toggle('on',deep);
   $('pBest').classList.toggle('on',engine==='device'&&Math.abs(p-0.95)<0.01||engine==='device'&&Math.abs(p-0.85)<0.01);
-  $('pNat').classList.toggle('on',engine==='el'?false:Math.abs(p-1)<0.01&&Math.abs($('rate').value-1)<0.01);
-  $('engLbl').textContent=engine==='el'?'ElevenLabs':'Voci del telefono';
+  $('pNat').classList.toggle('on',cloud()?false:Math.abs(p-1)<0.01&&Math.abs($('rate').value-1)<0.01);
+  $('engLbl').textContent=engine==='oa'?'OpenAI · voce generata con AI':engine==='el'?'ElevenLabs · voce AI':'Voci del telefono';
 }
 function setEngine(e){
   stopAll();engine=e;store.set('lg_engine',e);
-  $('eDev').classList.toggle('on',e==='device');$('eEl').classList.toggle('on',e==='el');
-  $('elBox').hidden=e!=='el';
+  $('eDev').classList.toggle('on',e==='device');$('eEl').classList.toggle('on',e==='el');$('eOa').classList.toggle('on',e==='oa');
+  $('elBox').hidden=e!=='el';$('oaBox').hidden=e!=='oa';
   render();fillVoices();labels();setIcon();
 }
 function settingsChanged(){
   labels();store.set('lg_rate',$('rate').value);store.set('lg_pitch',$('pitch').value);
-  store.set(engine==='el'?'lg_elvoice':'lg_voice',$('voice').value);
+  store.set(engine==='oa'?'lg_oavoice':engine==='el'?'lg_elvoice':'lg_voice',$('voice').value);
   mark(false);
-  if(engine==='el'){audio.playbackRate=+$('rate').value;return}
+  if(cloud()){audio.playbackRate=+$('rate').value;return}
   if(playing&&!paused)devPlayFrom(idx);
 }
-$('voice').onchange=()=>{const wasPlaying=playing&&!paused;settingsChanged();if(engine==='el'){elCache.clear();if(wasPlaying)elPlayFrom(idx)}};
-$('rate').oninput=()=>{labels();if(engine==='el')audio.playbackRate=+$('rate').value};
+$('voice').onchange=()=>{const wasPlaying=playing&&!paused;settingsChanged();if(cloud()){elCache.clear();if(wasPlaying)elPlayFrom(idx)}};
+$('rate').oninput=()=>{labels();if(cloud())audio.playbackRate=+$('rate').value};
 $('pitch').oninput=labels;
 $('rate').onchange=settingsChanged;$('pitch').onchange=settingsChanged;
 $('pDeep').onclick=()=>{
+  if(engine==='oa'){$('voice').value='onyx';$('rate').value=0.95;elCache.clear();const w=playing&&!paused;settingsChanged();if(w)elPlayFrom(idx);return}
   if(engine==='el'){$('voice').value=elVoices.some(v=>v.id===DEEP_EL)?DEEP_EL:$('voice').value;$('rate').value=0.95;elCache.clear();const w=playing&&!paused;settingsChanged();if(w)elPlayFrom(idx);return}
   const it=voices.filter(v=>v.lang.startsWith('it'));
   const m=it.find(v=>MALE.test(v.name)&&/enhanced|premium|avanzat|natural|neural|online/i.test(v.name))||it.find(v=>MALE.test(v.name));
@@ -422,6 +476,22 @@ $('gear').onclick=()=>{$('sheet').hidden=!$('sheet').hidden;if(!$('sheet').hidde
 $('closeSheet').onclick=()=>{$('sheet').hidden=true};
 $('eDev').onclick=()=>setEngine('device');
 $('eEl').onclick=()=>{setEngine('el');if(!apiKey){$('key').focus();keyState('Inserisci la chiave per usare ElevenLabs.','')}};
+$('eOa').onclick=()=>{setEngine('oa');if(!oaKey){$('oaKey').focus();oaState('Inserisci la chiave per usare OpenAI.','')}};
+function oaState(t,cls){$('oaKeyState').innerHTML=cls?`<span class="${cls}">${esc(t)}</span>`:esc(t)}
+$('saveOaKey').onclick=async()=>{
+  const k=$('oaKey').value.trim();
+  if(!k){oaKey='';store.del('lg_oakey');oaState('Chiave rimossa da questo telefono.','');return}
+  oaKey=k;store.set('lg_oakey',k);$('oaKey').value='';$('oaKey').placeholder='Chiave salvata ••••'+k.slice(-4);
+  oaState('Chiave salvata. Controllo…','');
+  try{const r=await fetch('https://api.openai.com/v1/models/gpt-4o-mini-tts',{headers:{'Authorization':'Bearer '+k}});
+    if(r.ok)oaState('Chiave valida: puoi usare le voci di OpenAI.','ok');
+    else if(r.status===401)oaState('Chiave non valida: controlla di averla copiata tutta.','bad');
+    else if(r.status===404)oaState('La chiave funziona, ma OpenAI non offre più questo modello di lettura.','bad');
+    else oaState('Chiave salvata, ma OpenAI ha risposto con errore '+r.status+'.','bad');
+  }catch(e){oaState('Chiave salvata. Non riesco a verificarla adesso (sei offline?).','')}
+};
+$('oaStyle').onchange=()=>{store.set('lg_oastyle',$('oaStyle').value.trim());elCache.clear()};
+$('clearAudio2').onclick=async()=>{try{await caches.delete('lg-audio');elCache.clear();oaState('Audio salvato cancellato.','ok')}catch(e){}};
 function keyState(t,cls){$('keyState').innerHTML=cls?`<span class="${cls}">${esc(t)}</span>`:esc(t)}
 $('saveKey').onclick=async()=>{
   const k=$('key').value.trim();
@@ -450,11 +520,11 @@ $('clearAudio').onclick=async()=>{try{await caches.delete('lg-audio');elCache.cl
 $('model').onchange=()=>{store.set('lg_model',$('model').value);elCache.clear();cost()};
 
 /* ---------- Comandi ---------- */
-const playFrom=i=>engine==='el'?elPlayFrom(i):devPlayFrom(i);
+const playFrom=i=>cloud()?elPlayFrom(i):devPlayFrom(i);
 function togglePlay(){
   if(!chunks.length)return;
-  if(playing&&!paused){paused=true;if(engine==='el')audio.pause();else{token++;synth&&synth.cancel()}setIcon();return}
-  if(engine==='el'&&paused&&elK>=0&&audio.src&&chunks[elK]&&chunks[elK].ids.includes(idx)){paused=false;audio.play().catch(()=>{});setIcon();return}
+  if(playing&&!paused){paused=true;if(cloud())audio.pause();else{token++;synth&&synth.cancel()}setIcon();return}
+  if(cloud()&&paused&&elK>=0&&audio.src&&chunks[elK]&&chunks[elK].ids.includes(idx)){paused=false;audio.play().catch(()=>{});setIcon();return}
   playFrom(idx);
 }
 $('play').onclick=togglePlay;
@@ -560,6 +630,8 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
 const r=store.get('lg_rate'),p=store.get('lg_pitch');let m=store.get('lg_model');if(!store.get('lg_v3')){m='eleven_v3';store.set('lg_model',m);store.set('lg_v3','1')}
 if(r)$('rate').value=r;if(p)$('pitch').value=p;if(m)$('model').value=m;
 if(apiKey)$('key').placeholder='Chiave salvata ••••'+apiKey.slice(-4);
+if(oaKey)$('oaKey').placeholder='Chiave salvata ••••'+oaKey.slice(-4);
+$('oaStyle').value=store.get('lg_oastyle')||OA_STYLE;
 // Testo condiviso da un'altra app (Android: Condividi → Leggimi)
 const q=new URLSearchParams(location.search),shared=[q.get('title'),q.get('text'),q.get('url')].filter(Boolean).join('\n\n');
 if(shared){text=shared;idx=0;store.set('lg_text',shared);history.replaceState(null,'',location.pathname)}
